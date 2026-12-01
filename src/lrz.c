@@ -1035,11 +1035,19 @@ rz_checkpath(rz_t *rz, const char *name)
 				program_name, name);
 			zm_fatal();
 		}
-		/* restrict pathnames to current tree or uucppublic */
+		/* restrict pathnames to current tree or uucppublic.
+		 * Reject absolute pathnames outright: without PUBDIR they
+		 * must not be allowed at all, otherwise a sender could name
+		 * the file "/home/user/.ssh/authorized_keys" and have the
+		 * receiver write anywhere its user can.  (The absolute-path
+		 * test used to be compiled out entirely when PUBDIR was not
+		 * defined, which left that hole open.) */
 		if ( strstr(name, "../")
 #ifdef PUBDIR
 		 || (name[0]== '/' && strncmp(name, PUBDIR,
 		 	strlen(PUBDIR)))
+#else
+		 || name[0]== '/'
 #endif
 		) {
 			zreadline_canit(rz->zm->zr, STDOUT_FILENO);
