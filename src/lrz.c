@@ -625,6 +625,61 @@ rz_fopen_local(rz_t *rz, const char *name, const char *mode)
 	return f;
 }
 
+#ifdef PUBDIR
+/*
+ * Return non-zero if the absolute path NAME lies within PUBDIR.  The
+ * match must land on a path-component boundary: PUBDIR "/var/spool/uucppublic"
+ * accepts "/var/spool/uucppublic" and "/var/spool/uucppublic/x" but not
+ * "/var/spool/uucppublic-private/secret".  A trailing slash on the
+ * configured PUBDIR is ignored.
+ */
+static int
+under_pubdir(const char *name)
+{
+	size_t n = strlen(PUBDIR);
+	while (n > 0 && PUBDIR[n - 1] == '/')
+		n--;
+	if (strncmp(name, PUBDIR, n) != 0)
+		return 0;
+	return name[n] == '/' || name[n] == '\0';
+}
+#endif
+
+/*
+ * Return non-zero if, in restricted mode, NAME points outside the area
+ * the receiver is allowed to touch (an absolute path, or one climbing
+ * out with "../").  This must be consulted before the file is even
+ * opened for reading: the "does this file already exist / what is its
+ * CRC" probe below would otherwise let a sender read back information
+ * about arbitrary files (e.g. /etc/shadow when running as root) just by
+ * naming them.
+ */
+static int
+restricted_name_unsafe(rz_t *rz, const char *name)
+{
+	if (!rz->restricted)
+		return 0;
+	if (strstr(name, "../"))
+		return 1;
+#ifdef PUBDIR
+	if (name[0] == '/' && !under_pubdir(name))
+		return 1;
+#else
+	if (name[0] == '/')
+		return 1;
+#endif
+	if (rz->restricted > 1 && (name[0] == '.' || strstr(name, "/.")))
+		return 1;
+	/* Reject control characters: the name is echoed to the user's
+	 * terminal (and used as a file name on disk), so a sender could
+	 * otherwise inject carriage returns or escape sequences to spoof
+	 * output or drive the terminal emulator. */
+	for (const unsigned char *q = (const unsigned char *) name; *q; q++)
+		if (*q < 0x20 || *q == 0x7f)
+			return 1;
+	return 0;
+}
+
 /*
  * Process incoming file information header
  */
@@ -661,6 +716,13 @@ rz_process_header(rz_t *rz, char *name, struct zm_fileinfo *zi)
 	strcpy(name_static,name);
 	zi->fname=name_static;
 
+	/* Refuse unsafe names before touching the filesystem at all (the
+	 * existence/CRC probe further down opens the file for reading). */
+	if (restricted_name_unsafe(rz, name)) {
+		log_error(_("%s: Security Violation"), program_name);
+		return ERROR;
+	}
+
 	log_debug(_("zmanag=%d, Lzmanag=%d"), rz->zmanag, rz->lzmanag);
 	log_debug(_("zconv=%d"),rz->zconv);
 
@@ -685,7 +747,12 @@ rz_process_header(rz_t *rz, char *name, struct zm_fileinfo *zi)
 		openmode="r+";
 
 	rz->in_tcpsync=0;
-	if (0==strcmp(name,"$tcp$.t"))
+	/* Only honour the "$tcp$.t" synchronisation pseudo-file when we
+	 * actually asked for TCP mode.  Otherwise a malicious sender could
+	 * send such a file to any receiver and make it tcp_connect() to an
+	 * attacker-chosen host:port and redirect its stdin/stdout to that
+	 * socket. */
+	if (rz->tcp_flag && 0==strcmp(name,"$tcp$.t"))
 		rz->in_tcpsync=1;
 
 	zi->bytes_total = DEFBYTL;
@@ -1035,11 +1102,18 @@ rz_checkpath(rz_t *rz, const char *name)
 				program_name, name);
 			zm_fatal();
 		}
-		/* restrict pathnames to current tree or uucppublic */
+		/* restrict pathnames to current tree or uucppublic.
+		 * Reject absolute pathnames outright: without PUBDIR they
+		 * must not be allowed at all, otherwise a sender could name
+		 * the file "/home/user/.ssh/authorized_keys" and have the
+		 * receiver write anywhere its user can.  (The absolute-path
+		 * test used to be compiled out entirely when PUBDIR was not
+		 * defined, which left that hole open.) */
 		if ( strstr(name, "../")
 #ifdef PUBDIR
-		 || (name[0]== '/' && strncmp(name, PUBDIR,
-		 	strlen(PUBDIR)))
+		 || (name[0]== '/' && !under_pubdir(name))
+#else
+		 || name[0]== '/'
 #endif
 		) {
 			zreadline_canit(rz->zm->zr, STDOUT_FILENO);
@@ -1266,6 +1340,14 @@ typedef struct oosb_t {
 } oosb_t;
 struct oosb_t *anker=NULL;
 
+/* Total bytes currently held in the out-of-sync cache, and the cap on
+ * it.  The cache is only an optimisation -- any block not kept is simply
+ * re-requested with a ZRPOS -- so bounding it costs nothing but stops a
+ * malicious sender from exhausting memory by streaming endless valid
+ * blocks at ever-higher file positions that are never consumed. */
+static size_t oosb_bytes = 0;
+#define OOSB_MAX_BYTES (1u << 20)
+
 static void
 oosb_free_all(void)
 {
@@ -1275,6 +1357,7 @@ oosb_free_all(void)
 		free(anker);
 		anker = next;
 	}
+	oosb_bytes = 0;
 }
 
 /*
@@ -1332,6 +1415,7 @@ nxthdr:
 						last->next=akt->next;
 					else
 						anker=akt->next;
+					oosb_bytes -= akt->len;
 					free(akt->data);
 					free(akt);
 					akt=NULL;
@@ -1398,8 +1482,10 @@ nxthdr:
 				case GOTCRCG:
 				case GOTCRCE:
 				case GOTCRCQ:
-					/* an empty block would never be consumed */
-					if (pos>zi->bytes_received && bytes_in_block>0) {
+					/* an empty block would never be consumed;
+					 * and keep the cache within its size cap */
+					if (pos>zi->bytes_received && bytes_in_block>0
+					    && bytes_in_block <= OOSB_MAX_BYTES - oosb_bytes) {
 						neu=malloc(sizeof(oosb_t));
 						if (neu)
 							neu->data=malloc(bytes_in_block);
@@ -1411,6 +1497,7 @@ nxthdr:
 							neu->len=bytes_in_block;
 							neu->next=anker;
 							anker=neu;
+							oosb_bytes += bytes_in_block;
 						}
 						else if (neu)
 							free(neu);
@@ -1585,14 +1672,21 @@ rz_closeit(rz_t *rz, struct zm_fileinfo *zi)
 		utime(rz->pathname, &timep);
 	}
 	if (S_ISREG(zi->mode)) {
-		/* we must not make this program executable if running
-		 * under rsh, because the user might have uploaded an
-		 * unrestricted shell.
+		/* Never honour the set-user-ID, set-group-ID or sticky
+		 * bits (07000) from the remote: a malicious sender could
+		 * otherwise make the file it uploads set-uid, which is a
+		 * local privilege escalation when the receiver runs with
+		 * privileges (e.g. as root at login time).  Legitimate
+		 * ZMODEM transfers never need these bits.
 		 */
 		if (rz->under_rsh)
+			/* we must not make this program executable if running
+			 * under rsh, because the user might have uploaded an
+			 * unrestricted shell.
+			 */
 			chmod(rz->pathname, (00666 & zi->mode));
 		else
-			chmod(rz->pathname, (07777 & zi->mode));
+			chmod(rz->pathname, (00777 & zi->mode));
 	}
 	return OK;
 }

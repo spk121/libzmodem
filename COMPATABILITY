@@ -27,22 +27,25 @@ Calling conventions:
 
     The receiver differs from older UNIX ZModems in these ways:
     - it always runs in what lrz called restricted mode.  A file name
-      containing "../", or one that would overwrite an existing file
-      whose name starts with a dot, ends the session.
-    - a file with an absolute pathname is only accepted if the
-      approver callback accepts it; without an approver callback it is
-      skipped.  mrz accepts every name it is offered.
+      containing "../", an absolute path name, a name containing
+      control characters, or (in very restricted mode) one that would
+      overwrite an existing dot file, is refused before the file is
+      touched -- regardless of what the approver callback decides.  To
+      receive into another directory, pass it to zmodem_receive() as
+      DIRECTORY and have the sender use relative names.
     - PUBDIR (/var/spool/uucppublic) is normally disabled. If you like
       public writable directories please use:
         configure --enable-pubdir=/var/spool/uucppublic
-      An absolute pathname outside of PUBDIR then ends the session,
-      even if the approver callback accepted it.
+      An absolute pathname is then accepted only if it lies within
+      PUBDIR (on a path-component boundary); anything else ends the
+      session, even if the approver callback accepted it.
     - a file that already exists is skipped, unless the sender asks
       for something else with a ZMODEM management option (overwrite,
       append, rename, newer, different CRC) or asks to resume.  msz
       never does.
     - received files get the modification time and the permission
-      bits the sender reports for them.
+      bits the sender reports for them, except that the set-user-ID,
+      set-group-ID and sticky bits are never honoured.
     - if a session fails, the file that was being received is removed.
 
 Timeouts:
