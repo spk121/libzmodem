@@ -626,6 +626,34 @@ rz_fopen_local(rz_t *rz, const char *name, const char *mode)
 }
 
 /*
+ * Return non-zero if, in restricted mode, NAME points outside the area
+ * the receiver is allowed to touch (an absolute path, or one climbing
+ * out with "../").  This must be consulted before the file is even
+ * opened for reading: the "does this file already exist / what is its
+ * CRC" probe below would otherwise let a sender read back information
+ * about arbitrary files (e.g. /etc/shadow when running as root) just by
+ * naming them.
+ */
+static int
+restricted_name_unsafe(rz_t *rz, const char *name)
+{
+	if (!rz->restricted)
+		return 0;
+	if (strstr(name, "../"))
+		return 1;
+#ifdef PUBDIR
+	if (name[0] == '/' && strncmp(name, PUBDIR, strlen(PUBDIR)))
+		return 1;
+#else
+	if (name[0] == '/')
+		return 1;
+#endif
+	if (rz->restricted > 1 && (name[0] == '.' || strstr(name, "/.")))
+		return 1;
+	return 0;
+}
+
+/*
  * Process incoming file information header
  */
 static int
@@ -660,6 +688,13 @@ rz_process_header(rz_t *rz, char *name, struct zm_fileinfo *zi)
 	}
 	strcpy(name_static,name);
 	zi->fname=name_static;
+
+	/* Refuse unsafe names before touching the filesystem at all (the
+	 * existence/CRC probe further down opens the file for reading). */
+	if (restricted_name_unsafe(rz, name)) {
+		log_error(_("%s: Security Violation"), program_name);
+		return ERROR;
+	}
 
 	log_debug(_("zmanag=%d, Lzmanag=%d"), rz->zmanag, rz->lzmanag);
 	log_debug(_("zconv=%d"),rz->zconv);
