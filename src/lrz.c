@@ -1585,14 +1585,21 @@ rz_closeit(rz_t *rz, struct zm_fileinfo *zi)
 		utime(rz->pathname, &timep);
 	}
 	if (S_ISREG(zi->mode)) {
-		/* we must not make this program executable if running
-		 * under rsh, because the user might have uploaded an
-		 * unrestricted shell.
+		/* Never honour the set-user-ID, set-group-ID or sticky
+		 * bits (07000) from the remote: a malicious sender could
+		 * otherwise make the file it uploads set-uid, which is a
+		 * local privilege escalation when the receiver runs with
+		 * privileges (e.g. as root at login time).  Legitimate
+		 * ZMODEM transfers never need these bits.
 		 */
 		if (rz->under_rsh)
+			/* we must not make this program executable if running
+			 * under rsh, because the user might have uploaded an
+			 * unrestricted shell.
+			 */
 			chmod(rz->pathname, (00666 & zi->mode));
 		else
-			chmod(rz->pathname, (07777 & zi->mode));
+			chmod(rz->pathname, (00777 & zi->mode));
 	}
 	return OK;
 }
