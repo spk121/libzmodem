@@ -625,6 +625,26 @@ rz_fopen_local(rz_t *rz, const char *name, const char *mode)
 	return f;
 }
 
+#ifdef PUBDIR
+/*
+ * Return non-zero if the absolute path NAME lies within PUBDIR.  The
+ * match must land on a path-component boundary: PUBDIR "/var/spool/uucppublic"
+ * accepts "/var/spool/uucppublic" and "/var/spool/uucppublic/x" but not
+ * "/var/spool/uucppublic-private/secret".  A trailing slash on the
+ * configured PUBDIR is ignored.
+ */
+static int
+under_pubdir(const char *name)
+{
+	size_t n = strlen(PUBDIR);
+	while (n > 0 && PUBDIR[n - 1] == '/')
+		n--;
+	if (strncmp(name, PUBDIR, n) != 0)
+		return 0;
+	return name[n] == '/' || name[n] == '\0';
+}
+#endif
+
 /*
  * Return non-zero if, in restricted mode, NAME points outside the area
  * the receiver is allowed to touch (an absolute path, or one climbing
@@ -642,7 +662,7 @@ restricted_name_unsafe(rz_t *rz, const char *name)
 	if (strstr(name, "../"))
 		return 1;
 #ifdef PUBDIR
-	if (name[0] == '/' && strncmp(name, PUBDIR, strlen(PUBDIR)))
+	if (name[0] == '/' && !under_pubdir(name))
 		return 1;
 #else
 	if (name[0] == '/')
@@ -1091,8 +1111,7 @@ rz_checkpath(rz_t *rz, const char *name)
 		 * defined, which left that hole open.) */
 		if ( strstr(name, "../")
 #ifdef PUBDIR
-		 || (name[0]== '/' && strncmp(name, PUBDIR,
-		 	strlen(PUBDIR)))
+		 || (name[0]== '/' && !under_pubdir(name))
 #else
 		 || name[0]== '/'
 #endif

@@ -28,12 +28,26 @@ extern "C" {
    APPROVER is a callback function. It is called when a file transfer
    request is received from the sender.  It must return 'true' to
    approve a download of the file. It is up to APPROVER to decide if
-   filenames are appropriate, if absolute paths are allowed, if files
-   are too large or small, and if existing files may be overwritten.
+   filenames are appropriate, if files are too large or small, and if
+   existing files may be overwritten.
+
+   For safety the receiver always runs in a restricted mode.  Regardless
+   of what APPROVER returns, a file is rejected (skipped before APPROVER
+   is even consulted) when its name is an absolute path, contains a
+   "../" component, or contains control characters -- unless the library
+   was built with PUBDIR and the absolute name lies within that
+   directory.  To receive into another location, pass it as DIRECTORY
+   and have the sender use relative names.
+
+   (Behaviour change: earlier versions let APPROVER authorize absolute
+   pathnames.  A malicious sender could exploit a permissive APPROVER to
+   write or probe arbitrary files, so absolute names are now refused up
+   front and never reach APPROVER.)
 
    APPROVER may be NULL.  If APPROVER is NULL, all files with relative
-   pathnames will be approved -- even if they overwrite existing files
-   -- and all files with absolute pathnames will be rejected.
+   pathnames will be approved -- even if they overwrite existing files.
+   Absolute pathnames are rejected as described above whether or not
+   APPROVER is set.
 
    TICK is a callback function.  It is called after each packet is
    received from the sender.  If it returns 'true', the zmodem fetch
