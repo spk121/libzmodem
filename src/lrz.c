@@ -1321,6 +1321,14 @@ typedef struct oosb_t {
 } oosb_t;
 struct oosb_t *anker=NULL;
 
+/* Total bytes currently held in the out-of-sync cache, and the cap on
+ * it.  The cache is only an optimisation -- any block not kept is simply
+ * re-requested with a ZRPOS -- so bounding it costs nothing but stops a
+ * malicious sender from exhausting memory by streaming endless valid
+ * blocks at ever-higher file positions that are never consumed. */
+static size_t oosb_bytes = 0;
+#define OOSB_MAX_BYTES (1u << 20)
+
 static void
 oosb_free_all(void)
 {
@@ -1330,6 +1338,7 @@ oosb_free_all(void)
 		free(anker);
 		anker = next;
 	}
+	oosb_bytes = 0;
 }
 
 /*
@@ -1387,6 +1396,7 @@ nxthdr:
 						last->next=akt->next;
 					else
 						anker=akt->next;
+					oosb_bytes -= akt->len;
 					free(akt->data);
 					free(akt);
 					akt=NULL;
@@ -1453,8 +1463,10 @@ nxthdr:
 				case GOTCRCG:
 				case GOTCRCE:
 				case GOTCRCQ:
-					/* an empty block would never be consumed */
-					if (pos>zi->bytes_received && bytes_in_block>0) {
+					/* an empty block would never be consumed;
+					 * and keep the cache within its size cap */
+					if (pos>zi->bytes_received && bytes_in_block>0
+					    && bytes_in_block <= OOSB_MAX_BYTES - oosb_bytes) {
 						neu=malloc(sizeof(oosb_t));
 						if (neu)
 							neu->data=malloc(bytes_in_block);
@@ -1466,6 +1478,7 @@ nxthdr:
 							neu->len=bytes_in_block;
 							neu->next=anker;
 							anker=neu;
+							oosb_bytes += bytes_in_block;
 						}
 						else if (neu)
 							free(neu);
