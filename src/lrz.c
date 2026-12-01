@@ -650,6 +650,13 @@ restricted_name_unsafe(rz_t *rz, const char *name)
 #endif
 	if (rz->restricted > 1 && (name[0] == '.' || strstr(name, "/.")))
 		return 1;
+	/* Reject control characters: the name is echoed to the user's
+	 * terminal (and used as a file name on disk), so a sender could
+	 * otherwise inject carriage returns or escape sequences to spoof
+	 * output or drive the terminal emulator. */
+	for (const unsigned char *q = (const unsigned char *) name; *q; q++)
+		if (*q < 0x20 || *q == 0x7f)
+			return 1;
 	return 0;
 }
 
