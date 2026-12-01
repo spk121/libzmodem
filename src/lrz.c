@@ -685,7 +685,12 @@ rz_process_header(rz_t *rz, char *name, struct zm_fileinfo *zi)
 		openmode="r+";
 
 	rz->in_tcpsync=0;
-	if (0==strcmp(name,"$tcp$.t"))
+	/* Only honour the "$tcp$.t" synchronisation pseudo-file when we
+	 * actually asked for TCP mode.  Otherwise a malicious sender could
+	 * send such a file to any receiver and make it tcp_connect() to an
+	 * attacker-chosen host:port and redirect its stdin/stdout to that
+	 * socket. */
+	if (rz->tcp_flag && 0==strcmp(name,"$tcp$.t"))
 		rz->in_tcpsync=1;
 
 	zi->bytes_total = DEFBYTL;
